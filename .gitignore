@@ -4,3 +4,8 @@
 *.log
 .audit/
 work/
+release-assets/
+.release-notes.md
+.release-build.json
+.release-provisional.json
+.env*

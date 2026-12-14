@@ -41,10 +41,38 @@ function Assert-Identity($Identity) {
     Assert-Hash $Identity.sha256
     Assert-PositiveInteger $Identity.size $maximumAssetBytes
 }
-function Assert-Previous($Previous, [string]$PinnedJson) {
+function Read-PinnedList([string]$Json) {
     # Assign before @(): PowerShell 5.1 emits a parsed JSON array as one object, so @(ConvertFrom-Json '[]') has one element.
-    $pinned = ConvertFrom-Json $PinnedJson
-    $pinned = @($pinned)
+    $list = ConvertFrom-Json $Json
+    return ,@($list)
+}
+function ConvertTo-Map($Object) {
+    $map = @{}
+    foreach ($property in $Object.PSObject.Properties) { $map[$property.Name] = $property.Value }
+    return $map
+}
+# A new release always installs over an earlier one of the same mod, and its Uninstall removes any of them (user 2026-10-29).
+# A package names the earlier releases it knows (ui/shipped_releases.json at build time). What is installed counts as ours
+# only when its own evidence matches the current release or exactly one of those; anything else is refused unchanged.
+function Find-OwnRelease($Releases, [string]$Key, [string]$Value) {
+    $found = @(@($Releases) | Where-Object { $_.$Key -ceq $Value })
+    if ($found.Count -eq 1) { return $found[0] }
+    return $null
+}
+function Assert-OwnedFolder([string]$Directory, [hashtable]$Members, [string[]]$Extra = @(), [bool]$Partial = $false) {
+    # The folder holds exactly a release's files (name to SHA-256) plus the files its installer writes itself; Partial allows
+    # missing ones (an interrupted copy or removal).
+    Assert-SafePath $Directory
+    $items = @(Get-ChildItem -Force -LiteralPath $Directory)
+    foreach ($item in $items) {
+        Assert-SafePath $item.FullName
+        if ($item.PSIsContainer -or (!$Members.ContainsKey($item.Name) -and @($Extra) -cnotcontains $item.Name)) { throw "Owned folder holds a file this mod did not write: $($item.FullName). Nothing was changed." }
+        if ($Members.ContainsKey($item.Name) -and (Get-Sha $item.FullName) -cne $Members[$item.Name]) { throw "Changed file refused: $($item.Name) differs from the release that installed it. Nothing was changed." }
+    }
+    if (!$Partial -and $items.Count -ne $Members.Count + @($Extra).Count) { throw "Owned folder $Directory has missing files; it is left unchanged." }
+}
+function Assert-Previous($Previous, [string]$PinnedJson) {
+    $pinned = Read-PinnedList $PinnedJson
     $Previous = @($Previous)
     if ($Previous.Count -ne $pinned.Count) { throw 'Unsupported previous output identity.' }
     for ($i = 0; $i -lt $pinned.Count; $i++) {
@@ -208,7 +236,7 @@ function Read-SteamBuild {
     }
     return [pscustomobject]@{Label = $label; Changed = ($null -ne $label -and $label -cne $Game.Build)}
 }
-$expectedManifest='55b1bec1a85aacfff108bc67431ac5de5ba36a6e6d731371a7d05d5db6b11e9d'
+$expectedManifest='9658fd0b273a91c9b4ad00439b1ebbf0238b37420330553977569044e34c5831'
 $sidecarName='ArcticEggs-Thai-replace-en'
 if (!$GameRoot) { $GameRoot=Find-SteamGame }
 $GameRoot=[IO.Path]::GetFullPath($GameRoot).TrimEnd('\','/')
@@ -219,8 +247,12 @@ if ((Get-Sha $manifestPath) -ne $expectedManifest) { throw 'Package manifest cha
 $manifest=Get-Content -Raw -Encoding UTF8 -LiteralPath $manifestPath | ConvertFrom-Json
 if ($manifest.schema -cne 'arctic-replace-en-package/v1' -or $manifest.project_id -cne '7998b3ea-3044-4e4e-b5f0-fa0690d02b8d' -or $manifest.build -cne '18492481' -or !$manifest.preview -or $manifest.human_release_approval) { throw 'Unsupported package identity.' }
 $expected=@{'manifest.json'=$expectedManifest;'Patch.ps1'=(Get-Sha $PSCommandPath)}
+function Assert-MemberName([string]$Name) {
+    if ($Name -cnotmatch '^[A-Za-z0-9_.-]+$' -or $Name.Contains('..')) { throw 'Unsafe package member.' }
+}
 foreach ($property in $manifest.artifacts.PSObject.Properties) {
-    if ($property.Name -cnotmatch '^[A-Za-z0-9_.-]+$' -or $property.Name.Contains('..') -or $property.Value -cnotmatch '^[a-f0-9]{64}$') { throw 'Unsafe package member.' }
+    Assert-MemberName $property.Name
+    Assert-Hash $property.Value
     $expected[$property.Name]=$property.Value
 }
 foreach ($name in @('Install.cmd','Uninstall.cmd')) {
@@ -228,31 +260,79 @@ foreach ($name in @('Install.cmd','Uninstall.cmd')) {
     $raw='@echo off'+"`r`n"+'set "THAI_MOD_PICK=1"'+"`r`n"+'powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0Patch.ps1" -Action '+$verb+' %*'+"`r`n"+'if errorlevel 1 (echo Operation failed. & pause & exit /b 1)'+"`r`n"+'pause'+"`r`n"
     $expected[$name]=Get-BytesSha ([Text.Encoding]::ASCII.GetBytes($raw))
 }
-function Verify-Directory([string]$Directory,[bool]$Installed,[bool]$AllowMissing=$false) {
-    Assert-SafePath $Directory
-    $allowed=@($expected.Keys); if ($Installed) {$allowed += 'install-state.json'}
-    $items=@(Get-ChildItem -Force -LiteralPath $Directory)
-    if (!$AllowMissing -and $items.Count -ne $allowed.Count) { throw 'Owned directory contains missing or unknown files.' }
-    foreach ($item in $items) {
-        if ($item.PSIsContainer -or $item.Name -notin $allowed) { throw 'Owned directory contains unknown content.' }
-        Assert-SafePath $item.FullName
-        if ($item.Name -ne 'install-state.json' -and (Get-Sha $item.FullName) -ne $expected[$item.Name]) { throw ('Changed file refused: '+$item.Name) }
-    }
-    if ($Installed -and (Test-Path -LiteralPath (Join-Path $Directory 'install-state.json'))) {
-        $state=Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $Directory 'install-state.json') | ConvertFrom-Json
-        if ($state.schema -cne 'arctic-replace-en-install/v1' -or $state.manifest_sha256 -cne $expectedManifest -or $state.sidecar -cne $sidecarName -or $state.original_files_replaced -ne 0 -or $state.override_sha256 -cne $overrideSha) { throw 'Invalid install ownership receipt.' }
-    }
-}
 $owned=Join-Path $GameRoot $sidecarName
 $override=Join-Path $GameRoot 'override.cfg'
-$overridePending=Join-Path $GameRoot ('override.arctic-'+$expectedManifest.Substring(0,16)+'.pending')
-$bootstrap=(Join-Path $owned 'bootstrap.gd').Replace('\','/')
-$escaped=$bootstrap.Replace('"','\"')
-$overrideRaw='[autoload]'+"`n"+'ArcticThai="*'+$escaped+'"'+"`n`n"+'[arctic_thai]'+"`n"+'manifest_sha256="'+$expectedManifest+'"'+"`n"
-$overrideBytes=[Text.UTF8Encoding]::new($false).GetBytes($overrideRaw)
-$overrideSha=Get-BytesSha $overrideBytes
-Assert-SafePath $override; Assert-SafePath $overridePending
-Verify-Directory $PSScriptRoot (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'install-state.json'))
+Assert-SafePath $owned; Assert-SafePath $override
+$escaped=(Join-Path $owned 'bootstrap.gd').Replace('\','/').Replace('"','\"')
+function New-Release([string]$Label, [string]$ManifestSha, [hashtable]$Members) {
+    # Every release of this mod writes the same layout; only the manifest SHA-256 in its folder names and override.cfg differs.
+    $overrideRaw='[autoload]'+"`n"+'ArcticThai="*'+$escaped+'"'+"`n`n"+'[arctic_thai]'+"`n"+'manifest_sha256="'+$ManifestSha+'"'+"`n"
+    $bytes=[Text.UTF8Encoding]::new($false).GetBytes($overrideRaw)
+    $tag=$ManifestSha.Substring(0,16)
+    $release=[pscustomobject]@{Label=$Label; Manifest=$ManifestSha; Members=$Members; OverrideBytes=$bytes; OverrideSha=(Get-BytesSha $bytes)
+        Stage=(Join-Path $GameRoot ($sidecarName+'.stage-'+$tag)); Tomb=(Join-Path $GameRoot ($sidecarName+'.remove-'+$tag))
+        Pending=(Join-Path $GameRoot ('override.arctic-'+$tag+'.pending'))}
+    foreach ($path in @($release.Stage,$release.Tomb,$release.Pending)) { Assert-SafePath $path }
+    return $release
+}
+$current=New-Release 'this release' $expectedManifest $expected
+$releases=@($current)
+foreach ($prior in @($manifest.earlier_releases)) {
+    Assert-Hash $prior.manifest_sha256
+    if ($prior.label -isnot [string] -or $releases.Manifest -ccontains $prior.manifest_sha256) { throw 'Invalid earlier release list.' }
+    $members=ConvertTo-Map $prior.members
+    foreach ($name in $members.Keys) { Assert-MemberName $name; Assert-Hash $members[$name] }
+    if ($members['manifest.json'] -cne $prior.manifest_sha256) { throw 'Invalid earlier release list.' }
+    $releases += New-Release $prior.label $prior.manifest_sha256 $members
+}
+function Read-Receipt([string]$Directory) {
+    # The release whose evidence this folder carries: its receipt names the release and the override.cfg it wrote.
+    $receipt=Join-Path $Directory 'install-state.json'
+    Assert-SafePath $receipt
+    if (!(Test-Path -LiteralPath $receipt -PathType Leaf)) { throw "$Directory has no ownership receipt (install-state.json); it is left unchanged." }
+    $state=Get-Content -Raw -Encoding UTF8 -LiteralPath $receipt | ConvertFrom-Json
+    $names=@($state.PSObject.Properties.Name)
+    $complete=@(@('schema','manifest_sha256','sidecar','override_sha256','original_files_replaced') | Where-Object { $names -cnotcontains $_ }).Count -eq 0
+    $release=if ($complete) { Find-OwnRelease $releases 'Manifest' ([string]$state.manifest_sha256) } else { $null }
+    if (!$release -or $state.schema -cne 'arctic-replace-en-install/v1' -or $state.sidecar -cne $sidecarName -or $state.override_sha256 -cne $release.OverrideSha -or $state.original_files_replaced -ne 0) {
+        throw "$Directory was not installed by any Thai release this package knows, so it is left unchanged. Download the newest release and run its Install.cmd."
+    }
+    return $release
+}
+function Test-Override($Releases) {
+    # True when override.cfg exists and one of these releases wrote it; a foreign or edited override.cfg is never touched.
+    if (!(Test-Path -LiteralPath $override)) { return $false }
+    if (@($Releases).OverrideSha -cnotcontains (Get-Sha $override)) {
+        throw 'override.cfg in the game folder was not written by this Thai mod (another mod or a manual edit). Nothing was changed. Move override.cfg out of the game folder, then run this again.'
+    }
+    return $true
+}
+function Remove-Verified([string]$Directory, $Release) {
+    # The only deletion roots are a known release's own stage and retired folders, after checking every file in them.
+    if (@($releases | ForEach-Object { $_.Stage; $_.Tomb }) -cnotcontains $Directory -or (Read-Receipt $Directory).Manifest -cne $Release.Manifest) { throw 'Unexpected removal directory.' }
+    Assert-OwnedFolder $Directory $Release.Members @('install-state.json') $true
+    foreach ($item in @(Get-ChildItem -Force -LiteralPath $Directory | Sort-Object { $_.Name -eq 'install-state.json' })) { Remove-Item -LiteralPath $item.FullName -Force }
+    [IO.Directory]::Delete($Directory)
+}
+function Clear-Leftovers($Releases, [bool]$Remove) {
+    # An interrupted install, upgrade or uninstall of any known release leaves only its own stage, retired folder or pending
+    # override; each is checked before anything is removed, so an unknown file stops the run with the game folder unchanged.
+    foreach ($release in @($Releases)) {
+        if (Test-Path -LiteralPath $release.Pending) {
+            if ((Get-Sha $release.Pending) -cne $release.OverrideSha) { throw "Unknown file refused: $($release.Pending). Nothing was changed." }
+            if ($Remove) { Remove-Item -LiteralPath $release.Pending -Force }
+        }
+        foreach ($folder in @($release.Tomb,$release.Stage)) {
+            if (!(Test-Path -LiteralPath $folder)) { continue }
+            if ($Remove) { Remove-Verified $folder $release }
+            elseif ((Read-Receipt $folder).Manifest -cne $release.Manifest) { throw "Unknown folder refused: $folder. Nothing was changed." }
+            else { Assert-OwnedFolder $folder $release.Members @('install-state.json') $true }
+        }
+    }
+}
+$selfInstalled=Test-Path -LiteralPath (Join-Path $PSScriptRoot 'install-state.json')
+Assert-OwnedFolder $PSScriptRoot $expected @($(if ($selfInstalled) {'install-state.json'}))
+if ($selfInstalled -and (Read-Receipt $PSScriptRoot).Manifest -cne $expectedManifest) { throw 'Invalid install ownership receipt.' }
 Assert-GameStopped
 $null=Read-SteamBuild
 # bootstrap.gd quits a game whose EXE/PCK differ, so file identity, not the Steam label, gates Install. Uninstall must still clean up.
@@ -260,95 +340,78 @@ if ($Action -ne 'Uninstall' -and ((Get-Sha (Join-Path $GameRoot 'game.exe')) -ne
     if ($Action -eq 'Status') { throw 'Game files changed since tested Steam build 18492481. If the Thai mod is installed, it now stops the game from starting; run Uninstall.' }
     throw 'Game files changed since tested Steam build 18492481; this release would stop the game from starting. Wait for an updated Thai release. Uninstall still works.'
 }
-$owned=Join-Path $GameRoot $sidecarName
-$stage=Join-Path $GameRoot ($sidecarName+'.stage-'+$expectedManifest.Substring(0,16))
-$tomb=Join-Path $GameRoot ($sidecarName+'.remove-'+$expectedManifest.Substring(0,16))
-Assert-SafePath $owned; Assert-SafePath $stage; Assert-SafePath $tomb
-function Check-Override([bool]$Required) {
-    if (Test-Path -LiteralPath $override) {
-        Assert-SafePath $override
-        if ((Get-Sha $override) -cne $overrideSha) { throw 'Existing or changed override.cfg refused. No merge or overwrite is performed.' }
-    } elseif ($Required) { throw 'Owned override.cfg is missing.' }
+$installed=$null
+if (Test-Path -LiteralPath $owned) {
+    $installed=Read-Receipt $owned
+    if (Test-Path -LiteralPath $installed.Tomb) { throw 'Ambiguous state: the Thai folder and its retired copy both exist. Nothing was changed.' }
+    Assert-OwnedFolder $owned $installed.Members @('install-state.json') ($Action -eq 'Uninstall')
 }
-function Check-Receipt([string]$Directory) {
-    $receipt=Join-Path $Directory 'install-state.json'
-    Assert-SafePath $receipt
-    if (!(Test-Path -LiteralPath $receipt)) { throw 'Missing ownership receipt.' }
-    $state=Get-Content -Raw -Encoding UTF8 -LiteralPath $receipt | ConvertFrom-Json
-    if ($state.schema -cne 'arctic-replace-en-install/v1' -or $state.manifest_sha256 -cne $expectedManifest -or $state.sidecar -cne $sidecarName -or $state.override_sha256 -cne $overrideSha -or $state.original_files_replaced -ne 0) {throw 'Unknown ownership receipt.'}
-}
-function Remove-Verified([string]$Directory) {
-    # The only deletion roots are the exact, checked game-child paths above.
-    Assert-SafePath $Directory
-    if ($Directory -cne $stage -and $Directory -cne $tomb) {throw 'Unexpected removal directory.'}
-    Check-Receipt $Directory
-    Verify-Directory $Directory $true $true
-    foreach ($item in @(Get-ChildItem -Force -LiteralPath $Directory | Sort-Object { $_.Name -eq 'install-state.json' })) {Remove-Item -LiteralPath $item.FullName -Force}
-    [IO.Directory]::Delete($Directory)
-}
+$others=@($releases | Where-Object { !$installed -or $_.Manifest -cne $installed.Manifest })
 if ($Action -eq 'Status') {
-    if (!(Test-Path -LiteralPath $owned)) { throw 'Thai sidecar is not installed.' }
-    Verify-Directory $owned $true
-    Check-Override $true
+    if (!$installed) { throw 'Thai sidecar is not installed.' }
+    if ($installed.Manifest -cne $expectedManifest) { throw "Thai release $($installed.Label) is installed, not this one. Run Install.cmd of this release to update it." }
+    if (!(Test-Override @($current))) { throw 'Owned override.cfg is missing.' }
     Write-Output 'Installed English-slot replacement verified. Launch with Steam or game.exe.'; exit 0
 }
 if ($Action -eq 'Install') {
-    if (Test-Path -LiteralPath $tomb) { throw 'An interrupted uninstall is present. Run Uninstall first.' }
-    if ((Test-Path -LiteralPath $override) -and !(Test-Path -LiteralPath $owned) -and !(Test-Path -LiteralPath $stage)) {throw 'Unowned override.cfg refused.'}
-    Check-Override $false
-    if (Test-Path -LiteralPath $owned) {
-        Check-Receipt $owned
-        Verify-Directory $owned $true
-    } else {
-        if (Test-Path -LiteralPath $stage) {
-            Check-Receipt $stage
-            $pending=Join-Path $stage '.pending'
+    if (Test-Path -LiteralPath $current.Tomb) { throw 'An interrupted uninstall is present. Run Uninstall first.' }
+    Clear-Leftovers @($releases | Where-Object { $_.Manifest -cne $expectedManifest }) $false
+    if ($installed) { $null=Test-Override @($installed) }
+    elseif (Test-Path -LiteralPath $override) {
+        if (!(Test-Path -LiteralPath $current.Stage)) { throw 'override.cfg in the game folder was not written by this Thai mod (another mod or a manual edit). Nothing was changed. Move override.cfg out of the game folder, then run Install.cmd again.' }
+        $null=Test-Override @($current)
+    }
+    if (!$installed -or $installed.Manifest -cne $expectedManifest) {
+        if (Test-Path -LiteralPath $current.Stage) {
+            if ((Read-Receipt $current.Stage).Manifest -cne $expectedManifest) { throw 'Unknown staging folder refused.' }
+            $pending=Join-Path $current.Stage '.pending'
             if (Test-Path -LiteralPath $pending) {
                 Assert-SafePath $pending
                 if ((Get-Item -Force -LiteralPath $pending).PSIsContainer) {throw 'Invalid staging scratch.'}
                 Remove-Item -LiteralPath $pending -Force
             }
-            Verify-Directory $stage $true $true
+            Assert-OwnedFolder $current.Stage $expected @('install-state.json') $true
         } else {
-            [IO.Directory]::CreateDirectory($stage) | Out-Null
-            $state=@{schema='arctic-replace-en-install/v1';manifest_sha256=$expectedManifest;sidecar=$sidecarName;override_sha256=$overrideSha;original_files_replaced=0;backup_required=$false}
-            [IO.File]::WriteAllText((Join-Path $stage 'install-state.json'),($state | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
+            [IO.Directory]::CreateDirectory($current.Stage) | Out-Null
+            $state=@{schema='arctic-replace-en-install/v1';manifest_sha256=$expectedManifest;sidecar=$sidecarName;override_sha256=$current.OverrideSha;original_files_replaced=0;backup_required=$false}
+            [IO.File]::WriteAllText((Join-Path $current.Stage 'install-state.json'),($state | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
         }
         foreach ($name in $expected.Keys) {
-            $destination=Join-Path $stage $name
+            $destination=Join-Path $current.Stage $name
             if (Test-Path -LiteralPath $destination) {continue}
-            $pending=Join-Path $stage '.pending'
+            $pending=Join-Path $current.Stage '.pending'
             [IO.File]::Copy((Join-Path $PSScriptRoot $name),$pending,$false)
             if ((Get-Sha $pending) -cne $expected[$name]) {throw 'Staged copy hash mismatch.'}
             [IO.File]::Move($pending,$destination)
         }
-        Verify-Directory $stage $true
-        [IO.Directory]::Move($stage,$owned)
+        Assert-OwnedFolder $current.Stage $expected @('install-state.json')
+        if ($installed) {
+            # The earlier release is retired only now that this one is complete beside it; its retired folder is removed below.
+            if (Test-Path -LiteralPath $override) { Remove-Item -LiteralPath $override -Force }
+            [IO.Directory]::Move($owned,$installed.Tomb)
+        }
+        [IO.Directory]::Move($current.Stage,$owned)
     }
-    if (Test-Path -LiteralPath $overridePending) {
-        if ((Get-Sha $overridePending) -cne $overrideSha) {throw 'Unknown pending override refused.'}
-        Remove-Item -LiteralPath $overridePending -Force
+    if (Test-Path -LiteralPath $current.Pending) {
+        if ((Get-Sha $current.Pending) -cne $current.OverrideSha) {throw 'Unknown pending override refused.'}
+        Remove-Item -LiteralPath $current.Pending -Force
     }
     if (!(Test-Path -LiteralPath $override)) {
-        [IO.File]::WriteAllBytes($overridePending,$overrideBytes)
-        [IO.File]::Move($overridePending,$override)
+        [IO.File]::WriteAllBytes($current.Pending,$current.OverrideBytes)
+        [IO.File]::Move($current.Pending,$override)
     }
-    Check-Override $true
-    Write-Output 'Installed. Launch Arctic Eggs normally and select English for Thai.'; exit 0
+    if (!(Test-Override @($current))) { throw 'Owned override.cfg is missing.' }
+    Clear-Leftovers @($releases | Where-Object { $_.Manifest -cne $expectedManifest }) $true
+    $over=if ($installed -and $installed.Manifest -cne $expectedManifest) { " It replaced Thai release $($installed.Label)." } else { '' }
+    Write-Output "Installed.$over Launch Arctic Eggs normally and select English for Thai."; exit 0
 }
-if ((Test-Path -LiteralPath $owned) -and (Test-Path -LiteralPath $tomb)) { throw 'Ambiguous uninstall state. Both owned and retired directories exist.' }
-$owner=if (Test-Path -LiteralPath $owned) {$owned} elseif (Test-Path -LiteralPath $tomb) {$tomb} elseif (Test-Path -LiteralPath $stage) {$stage} else {$null}
-if ($owner) {Check-Receipt $owner; Verify-Directory $owner $true $true}
-if ((Test-Path -LiteralPath $override) -or (Test-Path -LiteralPath $overridePending)) {
-    if (!$owner) {throw 'Override has no ownership receipt. Refused.'}
-    Check-Override $false
-    if (Test-Path -LiteralPath $overridePending) {
-        if ((Get-Sha $overridePending) -cne $overrideSha) {throw 'Changed pending override refused.'}
-        Remove-Item -LiteralPath $overridePending -Force
-    }
-    if (Test-Path -LiteralPath $override) {Remove-Item -LiteralPath $override -Force}
+Clear-Leftovers $others $false
+if ((Test-Path -LiteralPath $override) -and !$installed -and !@($releases | Where-Object { (Test-Path -LiteralPath $_.Tomb) -or (Test-Path -LiteralPath $_.Stage) }).Count) {
+    throw 'override.cfg in the game folder was not written by this Thai mod and no Thai install is present. Nothing was changed.'
 }
-if (Test-Path -LiteralPath $owned) {[IO.Directory]::Move($owned,$tomb)}
-if (Test-Path -LiteralPath $tomb) {Remove-Verified $tomb}
-if (Test-Path -LiteralPath $stage) {Remove-Verified $stage}
-Write-Output 'Uninstalled. Original game files and user saves/settings are unchanged.'
+$null=Test-Override @($(if ($installed) { $installed } else { $releases | Where-Object { (Test-Path -LiteralPath $_.Tomb) -or (Test-Path -LiteralPath $_.Stage) } }))
+if (Test-Path -LiteralPath $override) {Remove-Item -LiteralPath $override -Force}
+if ($installed) {[IO.Directory]::Move($owned,$installed.Tomb)}
+Clear-Leftovers $releases $true
+$was=if ($installed -and $installed.Manifest -cne $expectedManifest) { " Removed Thai release $($installed.Label)." } else { '' }
+Write-Output "Uninstalled.$was Original game files and user saves/settings are unchanged."

@@ -5,40 +5,26 @@
 <p align="center">ม็อดแปลไทยจากแฟนเกม ใช้แทนภาษา English ในเกม ภาษาอื่นยังเลือกได้<br>
 <sub>Fan-made Thai translation mod for Arctic Eggs on Steam (Windows). It replaces the English language slot.</sub></p>
 
-<h2 align="center"><a href="https://github.com/j4cke7/arctic-eggs-thai/releases/download/v1.0.1-build18492481/Arctic-Eggs-Thai-replace-en-build18492481.zip">⬇️ ดาวน์โหลดม็อด (.zip, 272 KiB)</a></h2>
+<h2 align="center"><a href="https://github.com/j4cke7/arctic-eggs-thai/releases/download/v1.0.2-build18492481/Arctic-Eggs-Thai-replace-en-build18492481-v1.0.2.zip">⬇️ ดาวน์โหลดม็อด (.zip, 275 KiB)</a></h2>
 
 <p align="center">
-<b>รุ่น 1.0.1</b> · อัปเดต 28 ต.ค. 2569 · ใช้กับ Steam (Windows) build 18492481<br>
+<b>รุ่น 1.0.2</b> · อัปเดต 13 ธ.ค. 2569 · ใช้กับ Steam (Windows) build 18492481<br>
 <sub>ใช้ลิงก์นี้เท่านั้น ปุ่ม Code สีเขียวของ GitHub ไม่ใช่ไฟล์ม็อด</sub>
 </p>
 
 <p align="center">
-<a href="#ติดตั้ง">วิธีติดตั้ง</a> · <a href="https://github.com/j4cke7/arctic-eggs-thai/releases/tag/v1.0.1-build18492481">มีอะไรใหม่</a> · <a href="https://store.steampowered.com/app/2763670/Arctic_Eggs/">หน้าเกมบน Steam</a> · <a href="https://github.com/j4cke7/arctic-eggs-thai/issues">แจ้งปัญหา</a> · <a href="https://github.com/j4cke7">ม็อดเกมอื่น</a>
+<a href="#ติดตั้ง">วิธีติดตั้ง</a> · <a href="https://github.com/j4cke7/arctic-eggs-thai/releases/tag/v1.0.2-build18492481">มีอะไรใหม่</a> · <a href="https://store.steampowered.com/app/2763670/Arctic_Eggs/">หน้าเกมบน Steam</a> · <a href="https://github.com/j4cke7/arctic-eggs-thai/issues">แจ้งปัญหา</a> · <a href="https://github.com/j4cke7">ม็อดเกมอื่น</a>
 </p>
 
 ## ติดตั้ง
 
 1. ปิดเกม แล้วแตกไฟล์ ZIP ทั้งหมดไว้ที่ไหนก็ได้ อย่าเปิด `Install.cmd` จากในไฟล์ ZIP โดยตรง
-2. ดับเบิลคลิก `Install.cmd` แล้วรอจนขึ้นว่าเสร็จ ถ้าตัวติดตั้งหาเกมไม่เจอ จะเปิดหน้าต่างให้เลือกโฟลเดอร์เกม
+2. ดับเบิลคลิก `Install.cmd` แล้วรอจนขึ้นว่าเสร็จ ถ้าตัวติดตั้งหาเกมไม่เจอ จะเปิดหน้าต่างให้เลือกโฟลเดอร์เกม มีรุ่นเก่า (0.1.0 ถึง 1.0.1) ติดตั้งอยู่ก็ติดตั้งทับได้เลย ไม่ต้องถอนก่อน
 3. เปิดเกมจาก Steam ตามปกติ แล้วเลือกภาษา **English** ข้อความที่แปลไว้จะแสดงเป็นไทย
 
 ## ถอนม็อด
 
 ปิดเกม แล้วดับเบิลคลิก `Uninstall.cmd` ในโฟลเดอร์ที่แตกไว้ จึงควรเก็บโฟลเดอร์นี้ไว้
-
-<details>
-<summary><b>อัปเดตจากรุ่นก่อน</b></summary>
-
-ปิดเกม แล้วใช้ `Uninstall.cmd` จากโฟลเดอร์ที่ใช้ติดตั้งรุ่นเดิมถอนม็อดก่อน จากนั้นติดตั้งรุ่นนี้ตามขั้นตอนด้านบน ตัวติดตั้งจะไม่เขียนทับม็อดคนละรุ่น
-
-</details>
-
-<details>
-<summary><b>เคยติดตั้งรุ่น 0.1.0</b></summary>
-
-ถอนด้วย ZIP รุ่น 0.1.0 เดิมก่อน แล้วจึงติดตั้งรุ่นนี้ หาก Steam อัปเดตจนตัวถอน 0.1.0 หยุด ให้ใช้ [วิธีซ่อมตัวถอนรุ่นเดิม](repair-v0.1.0/README-th.md)
-
-</details>
 
 <details>
 <summary><b>ขอบเขตของรุ่นนี้</b></summary>
@@ -64,7 +50,7 @@
 <summary><b>ตรวจไฟล์และสัญญาอนุญาต</b></summary>
 
 - ตัวติดตั้งเป็นสคริปต์ PowerShell ที่อ่านได้: [Patch.ps1](source/Patch.ps1)
-- SHA-256 ของ ZIP: `2a9217f5f4224120aa6815b28452ee53a628426c0444f0b836e7b094d8bde089`
+- SHA-256 ของ ZIP: `9ad837c56cd429473de53d45a8b444b0cce632058fb8fb5fdf8e77e93d170090`
 - [สัญญาอนุญาตฟอนต์](licenses/): Sarabun ใช้ SIL OFL
 
 </details>
