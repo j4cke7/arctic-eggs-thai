@@ -8,7 +8,7 @@
 <h2 align="center"><a href="https://github.com/j4cke7/arctic-eggs-thai/releases/download/v1.0.2-build18492481/Arctic-Eggs-Thai-replace-en-build18492481-v1.0.2.zip">⬇️ ดาวน์โหลดม็อด (.zip, 275 KiB)</a></h2>
 
 <p align="center">
-<b>รุ่น 1.0.2</b> · อัปเดต 13 ธ.ค. 2569 · ใช้กับ Steam (Windows) build 18492481<br>
+<b>รุ่น 1.0.2</b> · อัปเดต 14 ธ.ค. 2569 · ใช้กับ Steam (Windows) build 18492481<br>
 <sub>ใช้ลิงก์นี้เท่านั้น ปุ่ม Code สีเขียวของ GitHub ไม่ใช่ไฟล์ม็อด</sub>
 </p>
 
